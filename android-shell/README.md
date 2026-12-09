@@ -9,8 +9,12 @@ features update after a successful Netlify deployment; the APK contains the nati
 - Android back first closes a fullscreen video or the keyboard, then dismisses the current
   dialog, then invokes the visible page's own back action. On the phone desktop, the first
   back shows a hint; a second back within two seconds moves the app into the background.
-- Fullscreen system bars can be temporarily revealed by swiping. Native window insets
-  protect cutouts and gesture areas, and resize the WebView above the software keyboard.
+- Fullscreen system bars can be temporarily revealed by swiping. The window draws into
+  display cutouts, with transparent bars and no native safe-area padding. CSS keeps content
+  clear of cutouts/gestures while the wallpaper extends to every edge. Only the software
+  keyboard resizes the native WebView.
+- The launcher name is `float`, with the website's original Float balloon icon in an
+  Android adaptive icon so launcher masks do not clip the artwork.
 - Shared runtime and CSS are copied into the APK at build time, so back/fullscreen fixes
   also work with the currently deployed website before its next deployment.
 - File selection supports multiple files; camera/microphone permissions are granted only

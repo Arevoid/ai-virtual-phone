@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.AudioManager
+import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -22,6 +23,7 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
@@ -53,6 +55,7 @@ class MainActivity : AppCompatActivity() {
     private var customViewCallback: WebChromeClient.CustomViewCallback? = null
     private var backPending = false
     private var lastRootBack = 0L
+    private var webSafeArea = "{}"
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
 
     private val fileChooserLauncher = registerForActivityResult(
@@ -97,20 +100,46 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         WindowCompat.setDecorFitsSystemWindows(window, false)
+        if (Build.VERSION.SDK_INT >= 30) {
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            }
+        } else if (Build.VERSION.SDK_INT >= 28) {
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
+        if (Build.VERSION.SDK_INT >= 29) {
+            window.isStatusBarContrastEnforced = false
+            window.isNavigationBarContrastEnforced = false
+        }
+        if (Build.VERSION.SDK_INT >= 28) window.navigationBarDividerColor = Color.TRANSPARENT
         updater = AppUpdater(this)
         // 音量键默认调媒体流：WebView 里的语音条/TTS 都走媒体流播放，
         // 不设的话短音频没在播时按键调的是铃声，用户感觉"音量键无效、声音巨大"
         volumeControlStream = AudioManager.STREAM_MUSIC
 
         webView = WebView(this)
+        webView.setBackgroundColor(Color.TRANSPARENT)
         val root = FrameLayout(this)
+        root.setBackgroundColor(Color.rgb(241, 242, 246))
         root.addView(webView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         setContentView(root)
-        // Native consumes safe-area + keyboard insets once; WebView receives the usable size.
+        // Let the wallpaper draw edge to edge. Only IME resizes the native viewport;
+        // cutout/gesture safe areas belong to web content, not blank native gutters.
         ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
-            val safe = insets.getInsets(WindowInsetsCompat.Type.displayCutout() or WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.mandatorySystemGestures())
+            val cutout = insets.getInsets(WindowInsetsCompat.Type.displayCutout())
+            val gestures = insets.getInsets(WindowInsetsCompat.Type.mandatorySystemGestures())
             val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
-            view.setPadding(safe.left, safe.top, safe.right, maxOf(safe.bottom, ime.bottom))
+            val density = resources.displayMetrics.density
+            webSafeArea = JSONObject()
+                .put("left", cutout.left / density)
+                .put("top", cutout.top / density)
+                .put("right", cutout.right / density)
+                .put("bottom", if (ime.bottom > 0) 0 else maxOf(cutout.bottom, gestures.bottom) / density)
+                .toString()
+            view.setPadding(0, 0, 0, ime.bottom)
+            publishSafeArea()
             WindowInsetsCompat.CONSUMED
         }
         applyFullscreen()
@@ -137,6 +166,7 @@ class MainActivity : AppCompatActivity() {
                 val runtime = assets.open("android-shell-runtime.js").bufferedReader().use { it.readText() }
                 view.evaluateJavascript("(function(){var s=document.getElementById('float-native-css');if(!s){s=document.createElement('style');s.id='float-native-css';document.head.appendChild(s)}s.textContent=${JSONObject.quote(css)};})();", null)
                 view.evaluateJavascript(runtime, null)
+                publishSafeArea()
             }
 
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
@@ -277,6 +307,17 @@ class MainActivity : AppCompatActivity() {
             systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             hide(WindowInsetsCompat.Type.systemBars())
         }
+    }
+
+    private fun publishSafeArea() {
+        webView.evaluateJavascript("""
+            (function(){
+                var values = $webSafeArea;
+                for (var side in values) {
+                    document.documentElement.style.setProperty('--android-safe-' + side, values[side] + 'px');
+                }
+            })();
+        """.trimIndent(), null)
     }
 
     private fun hideCustomView() {
