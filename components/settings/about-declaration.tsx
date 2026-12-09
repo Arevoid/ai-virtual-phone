@@ -2,6 +2,7 @@
 
 import { Info, ShieldAlert, Github } from "lucide-react";
 import { typeset } from "@/lib/cjk-typeset";
+import { AndroidAppUpdate } from "./android-app-update";
 
 const AI_CONTENT_TEXT = typeset("本应用内的所有角色对话、动态内容均为人工智能模型自动生成。生成内容不代表本平台的立场与观点，亦不对应任何现实中的人物、事件。用户应当自行辨别并承担使用风险。");
 const PRIVACY_TEXT = typeset("您的日记、聊天记录及身份预设等敏感数据默认保存在本地浏览器中（LocalStorage/IndexedDB）。清理浏览器缓存可能会导致数据丢失，请注意妥善备份。");
@@ -11,6 +12,7 @@ const REPO_URL = typeset("https://github.com/xiaolongbao0709/ai-virtual-phone");
 export function AboutDeclaration() {
     return (
         <div className="flex flex-col gap-5 h-full">
+            <AndroidAppUpdate />
             <p className="card-section-label m-0 mx-2">免责声明</p>
 
             <div className="g-card">
