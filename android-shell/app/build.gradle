@@ -6,7 +6,17 @@ plugins {
 // 签名：CI 里通过环境变量注入 keystore（见 android-shell/README.md）；
 // 没有配置时 release 构建产出未签名 APK，debug 构建始终可直接安装测试。
 def ksFile = System.getenv("SHELL_KEYSTORE_FILE")
-def siteUrl = (System.getenv("SHELL_SITE_URL") ?: "https://example.invalid").replaceAll('/+$', '')
+def siteUrl = (System.getenv("SHELL_SITE_URL") ?: "https://float10.netlify.app").replaceAll('/+$', '')
+def siteUri = new URI(siteUrl)
+if (siteUri.scheme != 'https' || !siteUri.host || siteUri.userInfo || siteUri.query || siteUri.fragment || (siteUri.path && siteUri.path != '/')) {
+    throw new GradleException('SHELL_SITE_URL must be a valid HTTPS origin without a path, query or credentials')
+}
+def updateRepository = System.getenv('SHELL_UPDATE_REPOSITORY') ?: 'Arevoid/ai-virtual-phone'
+if (!(updateRepository ==~ /[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+/)) throw new GradleException('Invalid update repository')
+def releaseCode = (System.getenv('SHELL_VERSION_CODE') ?: '2').toInteger()
+if (releaseCode < 2) throw new GradleException('SHELL_VERSION_CODE must be at least 2')
+def releaseName = System.getenv('SHELL_VERSION_NAME') ?: '1.1.0'
+if (!(releaseName ==~ /[0-9]+\.[0-9]+\.[0-9]+/)) throw new GradleException('Invalid version name')
 
 android {
     namespace 'app.floatphone.shell'
@@ -16,9 +26,10 @@ android {
         applicationId "app.floatphone.shell"
         minSdk 26
         targetSdk 34
-        versionCode 1
-        versionName "1.0.0"
+        versionCode releaseCode
+        versionName releaseName
         buildConfigField "String", "SITE_URL", "\"${siteUrl}\""
+        buildConfigField "String", "UPDATE_REPOSITORY", "\"${updateRepository}\""
     }
 
     buildFeatures { buildConfig true }
@@ -35,6 +46,10 @@ android {
     }
 
     buildTypes {
+        debug {
+            applicationIdSuffix '.debug'
+            versionNameSuffix '-debug'
+        }
         release {
             minifyEnabled false
             if (ksFile) signingConfig signingConfigs.release
@@ -45,7 +60,15 @@ android {
         targetCompatibility JavaVersion.VERSION_17
     }
     kotlinOptions { jvmTarget = '17' }
+    sourceSets.main.assets.srcDir(layout.buildDirectory.dir('generated/shell-assets'))
 }
+
+tasks.register('syncShellAssets', Copy) {
+    from('../../public/android-shell-runtime.js')
+    from('../../styles/android-shell.css')
+    into(layout.buildDirectory.dir('generated/shell-assets'))
+}
+tasks.named('preBuild').configure { dependsOn('syncShellAssets') }
 
 dependencies {
     implementation 'androidx.core:core-ktx:1.13.1'

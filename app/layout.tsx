@@ -6,8 +6,10 @@ import { ChatReasoningVisibilityController } from "@/components/chat-reasoning-v
 import { CSSImportEnhancer } from "@/components/css-import-enhancer";
 import { PWAManifestInjector } from "@/components/pwa-manifest-injector";
 import { PWARegistrar } from "@/components/pwa-registrar";
+import { AndroidShellController } from "@/components/android-shell-controller";
 import "../styles/fonts.css";
 import "./globals.css";
+import "../styles/android-shell.css";
 
 export const viewport: Viewport = {
   width: "device-width",
@@ -40,6 +42,7 @@ export default function RootLayout({
         <meta name="mobile-web-app-capable" content="yes" />
       </head>
       <body>
+        <AndroidShellController />
         <PWAManifestInjector />
         <PWARegistrar />
         <CSSImportEnhancer />

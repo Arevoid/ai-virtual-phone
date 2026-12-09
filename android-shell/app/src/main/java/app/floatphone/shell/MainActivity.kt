@@ -20,12 +20,19 @@ import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.view.View
+import android.view.ViewGroup
+import android.widget.FrameLayout
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import org.json.JSONObject
 
 /**
  * Float 小手机安卓壳：全屏 WebView 直接加载线上站点。
@@ -35,12 +42,17 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         val SITE_URL: String = BuildConfig.SITE_URL
-        const val VERSION = "1.0.0"
+        val VERSION: String = BuildConfig.VERSION_NAME
         /** 来电接听等场景的站内深链（必须以 SITE_URL 开头，否则忽略） */
         const val EXTRA_OPEN_URL = "open_url"
     }
 
     private lateinit var webView: WebView
+    private lateinit var updater: AppUpdater
+    private var customView: View? = null
+    private var customViewCallback: WebChromeClient.CustomViewCallback? = null
+    private var backPending = false
+    private var lastRootBack = 0L
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
 
     private val fileChooserLauncher = registerForActivityResult(
@@ -48,8 +60,7 @@ class MainActivity : AppCompatActivity() {
     ) { result ->
         val callback = filePathCallback ?: return@registerForActivityResult
         filePathCallback = null
-        val data = result.data?.data
-        callback.onReceiveValue(if (data != null) arrayOf(data) else emptyArray())
+        callback.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(result.resultCode, result.data) ?: emptyArray())
     }
 
     private val notifPermissionLauncher = registerForActivityResult(
@@ -69,7 +80,7 @@ class MainActivity : AppCompatActivity() {
         val request = pendingWebPermissionRequest ?: return@registerForActivityResult
         pendingWebPermissionRequest = null
         val granted = request.resources.filter { resource ->
-            webResourcePermissions(resource).all {
+            webResourcePermissions(resource).isNotEmpty() && webResourcePermissions(resource).all {
                 ContextCompat.checkSelfPermission(this, it) == PackageManager.PERMISSION_GRANTED
             }
         }
@@ -85,13 +96,25 @@ class MainActivity : AppCompatActivity() {
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        WindowCompat.setDecorFitsSystemWindows(window, true)
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        updater = AppUpdater(this)
         // 音量键默认调媒体流：WebView 里的语音条/TTS 都走媒体流播放，
         // 不设的话短音频没在播时按键调的是铃声，用户感觉"音量键无效、声音巨大"
         volumeControlStream = AudioManager.STREAM_MUSIC
 
         webView = WebView(this)
-        setContentView(webView)
+        val root = FrameLayout(this)
+        root.addView(webView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        setContentView(root)
+        // Native consumes safe-area + keyboard insets once; WebView receives the usable size.
+        ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
+            val safe = insets.getInsets(WindowInsetsCompat.Type.displayCutout() or WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.mandatorySystemGestures())
+            val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
+            view.setPadding(safe.left, safe.top, safe.right, maxOf(safe.bottom, ime.bottom))
+            WindowInsetsCompat.CONSUMED
+        }
+        applyFullscreen()
+        ViewCompat.requestApplyInsets(root)
 
         webView.settings.apply {
             javaScriptEnabled = true
@@ -99,6 +122,7 @@ class MainActivity : AppCompatActivity() {
             databaseEnabled = true
             mediaPlaybackRequiresUserGesture = false
             allowFileAccess = false
+            allowContentAccess = true
             userAgentString = "$userAgentString FloatShell/$VERSION"
         }
         CookieManager.getInstance().setAcceptCookie(true)
@@ -107,12 +131,20 @@ class MainActivity : AppCompatActivity() {
         webView.addJavascriptInterface(ShellBridge(), "AndroidShell")
 
         webView.webViewClient = object : WebViewClient() {
+            override fun onPageFinished(view: WebView, url: String) {
+                if (!isSiteUrl(Uri.parse(url))) return
+                val css = assets.open("android-shell.css").bufferedReader().use { it.readText() }
+                val runtime = assets.open("android-shell-runtime.js").bufferedReader().use { it.readText() }
+                view.evaluateJavascript("(function(){var s=document.getElementById('float-native-css');if(!s){s=document.createElement('style');s.id='float-native-css';document.head.appendChild(s)}s.textContent=${JSONObject.quote(css)};})();", null)
+                view.evaluateJavascript(runtime, null)
+            }
+
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                 val url = request.url
                 val scheme = url.scheme ?: return false
                 // 站内导航留在壳里；http(s) 外链和自定义协议（shortcuts:// 等）交给系统
                 if (scheme == "http" || scheme == "https") {
-                    if (url.host == Uri.parse(SITE_URL).host) return false
+                    if (isSiteUrl(url)) return false
                     return runCatching {
                         startActivity(Intent(Intent.ACTION_VIEW, url)); true
                     }.getOrDefault(true)
@@ -125,6 +157,7 @@ class MainActivity : AppCompatActivity() {
 
         webView.webChromeClient = object : WebChromeClient() {
             override fun onPermissionRequest(request: android.webkit.PermissionRequest) {
+                if (!isSiteUrl(request.origin)) { request.deny(); return }
                 val supported = request.resources.filter { webResourcePermissions(it).isNotEmpty() }
                 if (supported.isEmpty()) { request.deny(); return }
                 val missing = supported.flatMap { webResourcePermissions(it) }
@@ -136,6 +169,21 @@ class MainActivity : AppCompatActivity() {
                 webPermissionLauncher.launch(missing.toTypedArray())
             }
 
+            override fun onPermissionRequestCanceled(request: android.webkit.PermissionRequest) {
+                if (pendingWebPermissionRequest === request) pendingWebPermissionRequest = null
+            }
+
+            override fun onShowCustomView(view: View, callback: CustomViewCallback) {
+                if (customView != null) { callback.onCustomViewHidden(); return }
+                customView = view
+                customViewCallback = callback
+                (webView.parent as ViewGroup).addView(view, ViewGroup.LayoutParams(-1, -1))
+                webView.visibility = View.GONE
+                applyFullscreen()
+            }
+
+            override fun onHideCustomView() { hideCustomView() }
+
             override fun onShowFileChooser(
                 view: WebView,
                 callback: ValueCallback<Array<Uri>>,
@@ -146,7 +194,9 @@ class MainActivity : AppCompatActivity() {
                 return runCatching {
                     fileChooserLauncher.launch(params.createIntent()); true
                 }.getOrElse {
-                    filePathCallback = null; false
+                    filePathCallback = null
+                    callback.onReceiveValue(emptyArray())
+                    true
                 }
             }
         }
@@ -175,13 +225,31 @@ class MainActivity : AppCompatActivity() {
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                if (webView.canGoBack()) webView.goBack() else moveTaskToBack(true)
+                if (customView != null) { hideCustomView(); return }
+                val insets = ViewCompat.getRootWindowInsets(webView)
+                if (insets?.isVisible(WindowInsetsCompat.Type.ime()) == true) {
+                    WindowInsetsControllerCompat(window, webView).hide(WindowInsetsCompat.Type.ime())
+                    return
+                }
+                if (backPending) return
+                backPending = true
+                webView.evaluateJavascript("Boolean(window.floatShellBack && window.floatShellBack())") { handled ->
+                    backPending = false
+                    if (handled == "true") return@evaluateJavascript
+                    if (webView.canGoBack()) { webView.goBack(); return@evaluateJavascript }
+                    val now = android.os.SystemClock.elapsedRealtime()
+                    if (lastRootBack > 0 && now - lastRootBack < 2000) moveTaskToBack(true)
+                    else { lastRootBack = now; Toast.makeText(this@MainActivity, "已在小手机桌面，再按一次放到后台", Toast.LENGTH_SHORT).show() }
+                }
             }
         })
 
         // 冷启动带深链（如来电接听）直接加载目标；否则加载首页
-        webView.loadUrl(consumeOpenUrl(intent) ?: SITE_URL)
+        if (savedInstanceState == null || webView.restoreState(savedInstanceState) == null) {
+            webView.loadUrl(consumeOpenUrl(intent) ?: SITE_URL)
+        }
         ensurePushService()
+        updater.check(false)
     }
 
     /** singleTask：App 已在运行时（如全屏来电页接听）通过 onNewIntent 送达深链 */
@@ -196,7 +264,38 @@ class MainActivity : AppCompatActivity() {
     private fun consumeOpenUrl(intent: Intent?): String? {
         val target = intent?.getStringExtra(EXTRA_OPEN_URL) ?: return null
         intent.removeExtra(EXTRA_OPEN_URL)
-        return target.takeIf { it.startsWith(SITE_URL) }
+        return target.takeIf { isSiteUrl(Uri.parse(it)) }
+    }
+
+    private fun isSiteUrl(uri: Uri): Boolean {
+        val site = Uri.parse(SITE_URL)
+        return uri.scheme == "https" && uri.host == site.host && uri.port == site.port && uri.userInfo == null
+    }
+
+    private fun applyFullscreen() {
+        WindowInsetsControllerCompat(window, window.decorView).apply {
+            systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            hide(WindowInsetsCompat.Type.systemBars())
+        }
+    }
+
+    private fun hideCustomView() {
+        customView?.let { (it.parent as? ViewGroup)?.removeView(it) }
+        customView = null
+        webView.visibility = View.VISIBLE
+        customViewCallback?.onCustomViewHidden()
+        customViewCallback = null
+        applyFullscreen()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) applyFullscreen()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        webView.saveState(outState)
+        super.onSaveInstanceState(outState)
     }
 
     private fun ensurePushService() {
@@ -211,6 +310,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        updater.close()
+        filePathCallback?.onReceiveValue(emptyArray())
+        pendingWebPermissionRequest?.deny()
         CookieManager.getInstance().flush()
         webView.destroy()
         super.onDestroy()
@@ -220,6 +322,9 @@ class MainActivity : AppCompatActivity() {
     inner class ShellBridge {
         @JavascriptInterface
         fun getVersion(): String = VERSION
+
+        @JavascriptInterface
+        fun checkForUpdates() { runOnUiThread { updater.check(true) } }
 
         /** 打开本应用的系统设置页（引导用户关电池限制、开自启动）。 */
         @JavascriptInterface

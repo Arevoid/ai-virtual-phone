@@ -1059,6 +1059,15 @@ export function DesktopShell({ initialThemeProfile, initialThemeAssets }: Deskto
   const [glassPaintPass, setGlassPaintPass] = useState(0);
   const [notice, setNotice] = useState<string | null>(null);
   const [activeApp, setActiveApp] = useState<DesktopIconId | null>(null);
+  useEffect(() => {
+    const onAndroidBack = (event: Event) => {
+      if (!activeApp) return;
+      event.preventDefault();
+      setActiveApp(null);
+    };
+    window.addEventListener("float-shell-back", onAndroidBack);
+    return () => window.removeEventListener("float-shell-back", onAndroidBack);
+  }, [activeApp]);
   const [customApps, setCustomApps] = useState<InstalledCustomApp[]>([]);
   // 自定义 APP 桌面图标样式偏好（global = 忽略上传图标走全局效果）
   const [customAppIconStyles, setCustomAppIconStyles] = useState<Record<string, CustomAppIconStyle>>({});
