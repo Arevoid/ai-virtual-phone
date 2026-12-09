@@ -22,7 +22,8 @@
       else modal.click();
       return true;
     }
-    var back = lastVisible("[data-android-back], button[aria-label='返回'], .page-back-btn");
+    // Icon actions also reuse .page-back-btn; only explicit back semantics are safe.
+    var back = lastVisible("[data-android-back], button[aria-label='返回'], button[title='返回']");
     if (back) { back.click(); return true; }
     return !window.dispatchEvent(new Event("float-shell-back", { cancelable: true }));
   };
